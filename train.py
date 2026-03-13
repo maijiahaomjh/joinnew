@@ -20,13 +20,39 @@ import torchmetrics
 import pytorch_lightning as pl
 from pytorch_lightning import Trainer
 from pytorch_lightning.callbacks import ModelCheckpoint
-from pytorch_lightning.plugins import DDPPlugin
+
+try:
+    from pytorch_lightning.strategies import DDPStrategy
+except ImportError:
+    DDPStrategy = None
 
 from utils import metrics
 from utils import util
 from datasets.joint_graph_dataset import JointGraphDataset
 from args import args_train
 from models.joinable import JoinABLe
+
+
+def load_pretrained_encoder(model, checkpoint_file):
+    """Load encoder weights from either a masked-pretraining or supervised checkpoint."""
+    checkpoint = torch.load(checkpoint_file, map_location=torch.device("cpu"))
+    state_dict = checkpoint["state_dict"] if isinstance(checkpoint, dict) and "state_dict" in checkpoint else checkpoint
+    encoder_prefixes = ("pre_face.", "pre_edge.", "mpn.")
+    filtered_state_dict = {}
+    for key, value in state_dict.items():
+        candidate_key = key
+        while candidate_key.startswith("model."):
+            candidate_key = candidate_key[len("model."):]
+        if candidate_key.startswith(encoder_prefixes):
+            filtered_state_dict[candidate_key] = value
+    if len(filtered_state_dict) == 0:
+        raise ValueError(f"No JoinABLe encoder weights found in checkpoint: {checkpoint_file}")
+    missing_keys, unexpected_keys = model.load_state_dict(filtered_state_dict, strict=False)
+    print(f"Loaded pretrained encoder from: {checkpoint_file}")
+    if len(missing_keys) > 0:
+        print("Missing keys after encoder init:", missing_keys)
+    if len(unexpected_keys) > 0:
+        print("Unexpected keys after encoder init:", unexpected_keys)
 
 
 class JointPrediction(pl.LightningModule):
@@ -42,21 +68,31 @@ class JointPrediction(pl.LightningModule):
             post_net=args.post_net,
             pre_net=args.pre_net
         )
+        if args.pretrained_encoder_checkpoint:
+            load_pretrained_encoder(self.model, args.pretrained_encoder_checkpoint)
         self.save_hyperparameters()
         self.args = args
-        self.test_iou = torchmetrics.IoU(
+        self.eval_split = "test"
+        self.test_outputs = []
+        self.test_iou = torchmetrics.classification.BinaryJaccardIndex(
             threshold=args.threshold,
-            num_classes=2,
-            compute_on_step=False,
-            ignore_index=0,
         )
-        self.test_accuracy = torchmetrics.Accuracy(
+        self.test_accuracy = torchmetrics.classification.BinaryAccuracy(
             threshold=args.threshold,
-            num_classes=2,
-            compute_on_step=False,
-            # ignore_index=0,
-            multiclass=True
         )
+
+    def on_test_epoch_start(self):
+        self.test_outputs = []
+
+    def _get_test_dataset(self):
+        dataloaders = getattr(self.trainer, "test_dataloaders", None)
+        if dataloaders is None:
+            return None
+        if isinstance(dataloaders, (list, tuple)):
+            if len(dataloaders) == 0:
+                return None
+            return dataloaders[0].dataset
+        return dataloaders.dataset
 
     def training_step(self, batch, batch_idx):
         g1, g2, jg = batch
@@ -79,16 +115,18 @@ class JointPrediction(pl.LightningModule):
 
     def test_step(self, batch, batch_idx):
         # Get the split we are using from the dataset
-        split = self.test_dataloader.dataloader.dataset.split
+        split = self.eval_split
+        test_dataset = self._get_test_dataset()
         # Inference
         g1, g2, jg = batch
         jg.edge_attr = jg.edge_attr.long()
         x = self.model(g1, g2, jg)
         loss = self.model.compute_loss(self.args, x, jg)
         # Get the probabilities and calculate metrics
-        prob = F.softmax(x, dim=0)
-        self.test_iou.update(prob, jg.edge_attr)
-        self.test_accuracy.update(prob, jg.edge_attr)
+        prob = torch.sigmoid(x).flatten()
+        target = jg.edge_attr.long().flatten()
+        self.test_iou.update(prob, target)
+        self.test_accuracy.update(prob, target)
         # Calculate the precision at k with a default sequence of k
         top_k = self.model.precision_at_top_k(x, jg.edge_attr, g1.num_nodes, g2.num_nodes)
         top_1 = top_k[0]
@@ -96,7 +134,7 @@ class JointPrediction(pl.LightningModule):
         self.log(f"eval_{split}_top_1", top_1, on_step=False, on_epoch=True, logger=True)
         # Log evaluation based on if there are holes or not
         # Batch size 1 and no shuffle lets us use the batch index
-        has_holes = self.test_dataloader.dataloader.dataset.has_holes[batch_idx]
+        has_holes = test_dataset.has_holes[batch_idx] if test_dataset is not None else False
         top_1_holes = None
         top_1_no_holes = None
         if has_holes:
@@ -105,20 +143,23 @@ class JointPrediction(pl.LightningModule):
         else:
             self.log(f"eval_{split}_top_1_no_holes", top_1, on_step=False, on_epoch=True, logger=True)
             top_1_no_holes = top_1
-        return {
+        output = {
             "loss": loss,
             "top_k": top_k,
             "top_1_holes": top_1_holes,
             "top_1_no_holes": top_1_no_holes
         }
+        self.test_outputs.append(output)
+        return output
 
-    def test_epoch_end(self, outs):
+    def on_test_epoch_end(self):
         # Get the split we are using from the dataset
-        split = self.test_dataloader.dataloader.dataset.split
+        split = self.eval_split
         test_iou = self.test_iou.compute()
         test_accuracy = self.test_accuracy.compute()
         self.log(f"eval_{split}_iou", test_iou)
         self.log(f"eval_{split}_accuracy", test_accuracy)
+        outs = self.test_outputs
         all_top_k = np.stack([x["top_k"] for x in outs])
         all_top_1_holes = np.array([x["top_1_holes"] for x in outs if x["top_1_holes"] is not None])
         all_top_1_no_holes = np.array([x["top_1_no_holes"] for x in outs if x["top_1_no_holes"] is not None])
@@ -139,7 +180,7 @@ class JointPrediction(pl.LightningModule):
         for k, result in zip(k_seq, top_k):
             top_k_results += f"{k} {result:.4f}%\n"
         self.print(f"Eval top-k results on {split} set:\n{top_k_results[:-2]}")
-        for logger in self.logger:
+        for logger in getattr(self, "loggers", []):
             if isinstance(logger, pl.loggers.CometLogger):
                 logger.experiment.log_curve(
                     f"eval_{split}_top_k",
@@ -191,52 +232,55 @@ def load_dataset(args, split="train", random_rotate=False, label_scheme="Joint",
 def get_trainer(args, loggers, callbacks=None, resume_checkpoint=None, mode="train"):
     """Get the PyTorch Lightning Trainer"""
     log_every_n_steps = 100
-    flush_logs_every_n_steps = 150
     if mode == "train":
         # Distributed training
         if torch.cuda.device_count() > 1 and args.accelerator != "None":
             if args.accelerator == "ddp":
-                plugins = DDPPlugin(find_unused_parameters=False)
+                strategy = DDPStrategy(find_unused_parameters=False) if DDPStrategy is not None else "ddp"
             else:
-                plugins = None
+                strategy = args.accelerator
             trainer = Trainer(
                 callbacks=callbacks,
-                gpus=args.gpus,
-                accelerator=args.accelerator,
+                devices=args.gpus,
+                accelerator="gpu",
                 logger=loggers,
                 max_epochs=args.epochs,
                 sync_batchnorm=args.batch_norm,
-                plugins=plugins,
+                strategy=strategy,
                 log_every_n_steps=log_every_n_steps,
-                flush_logs_every_n_steps=flush_logs_every_n_steps,
-                resume_from_checkpoint=resume_checkpoint
+                enable_progress_bar=True,
             )
         # Single GPU training
         else:
+            trainer_kwargs = {
+                "callbacks": callbacks,
+                "logger": loggers,
+                "max_epochs": args.epochs,
+                "log_every_n_steps": log_every_n_steps,
+                "enable_progress_bar": True,
+            }
+            if torch.cuda.is_available() and args.gpus is not None and args.gpus > 0:
+                trainer_kwargs["accelerator"] = "gpu"
+                trainer_kwargs["devices"] = min(args.gpus, torch.cuda.device_count())
             trainer = Trainer(
-                callbacks=callbacks,
-                gpus=args.gpus,
-                logger=loggers,
-                max_epochs=args.epochs,
-                log_every_n_steps=log_every_n_steps,
-                flush_logs_every_n_steps=flush_logs_every_n_steps,
-                resume_from_checkpoint=resume_checkpoint
+                **trainer_kwargs
             )
         if resume_checkpoint is not None and trainer.global_rank == 0:
             print("Resuming existing checkpoint from:", resume_checkpoint)
     elif mode == "evaluation":
         trainer = Trainer(
-            gpus=None,
             logger=loggers,
             log_every_n_steps=log_every_n_steps,
-            flush_logs_every_n_steps=flush_logs_every_n_steps,
+            enable_progress_bar=True,
+            accelerator="cpu",
+            devices=1,
         )
     return trainer
 
 
 def train_once(args, exp_name_dir, loggers, train_dataset, val_dataset, resume_checkpoint=None):
     """Train once for multiple run training"""
-    pl.utilities.seed.seed_everything(args.seed)
+    pl.seed_everything(args.seed)
     model = JointPrediction(args)
     # Save in the main experiment directory
     checkpoint_callback = ModelCheckpoint(
@@ -263,7 +307,7 @@ def train_once(args, exp_name_dir, loggers, train_dataset, val_dataset, resume_c
         num_workers=args.num_workers
     )
     val_loader = val_dataset.get_test_dataloader(batch_size=1, num_workers=args.num_workers)
-    trainer.fit(model, train_loader, val_loader)
+    trainer.fit(model, train_loader, val_loader, ckpt_path=resume_checkpoint)
     if trainer.global_rank == 0:
         print("--------------------------------------------------------------------------------")
         print("TRAINING RESULTS")
@@ -275,13 +319,14 @@ def train_once(args, exp_name_dir, loggers, train_dataset, val_dataset, resume_c
 
 def evaluate_once(args, exp_name_dir, loggers, split):
     """Evaluate once after a multiple run training"""
-    pl.utilities.seed.seed_everything(args.seed)
+    pl.seed_everything(args.seed)
     # Load the model again as if sync_batchnorm is on it gets modified
     checkpoint_file = exp_name_dir / f"{args.checkpoint}.ckpt"
     model = JointPrediction.load_from_checkpoint(
         checkpoint_file,
         map_location=torch.device("cpu")
     )
+    model.eval_split = split
     print(f"Evaluating checkpoint {checkpoint_file} on {split} split")
     trainer = get_trainer(args, loggers, mode="evaluation")
     test_dataset = load_dataset(args, split=split, label_scheme=args.test_label_scheme, max_node_count=0)

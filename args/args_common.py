@@ -122,6 +122,15 @@ def get_parser():
 def get_args(parser):
     """Get the input args"""
     args = parser.parse_args()
+    if isinstance(args.gpus, str):
+        gpus_value = args.gpus.strip()
+        if "," in gpus_value:
+            args.gpus = [int(gpu_id) for gpu_id in gpus_value.split(",") if gpu_id.strip()]
+        else:
+            try:
+                args.gpus = int(gpus_value)
+            except ValueError:
+                pass
     # If we don't have cuda available, use CPU
     if not torch.cuda.is_available():
         args.gpus = None

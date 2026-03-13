@@ -147,7 +147,7 @@ class SearchMetrics:
             print(f"Top-1 with Search: {self.search_hit_count}/{self.num_joint_files} ({search_hit_percent * 100.0:.4f}%)")
             print(f"Top-1 without Search: {self.no_search_hit_count}/{self.num_joint_files} ({no_search_hit_percent * 100.0:.4f}%)")
             results["search_hit_count"] = self.search_hit_count
-            results["no_search_hit_count"] = self.search_hit_count
+            results["no_search_hit_count"] = self.no_search_hit_count
             results["search_hit_percent"] = search_hit_percent
             results["no_search_hit_percent"] = no_search_hit_percent
         if "iou" in self.metrics:

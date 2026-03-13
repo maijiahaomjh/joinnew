@@ -122,3 +122,32 @@ python search.py --dataset path/to/dataset --exp_dir pretrained --exp_name paper
 
 ### Visualize Results
 Refer to the [`notebooks/joint_search_viewer.ipynb`](notebooks/joint_search_viewer.ipynb) notebook to visualize the results of joint pose search.
+
+
+## Masked B-Rep Pretraining
+This project copy additionally includes a masked self-supervised pretraining stage for the JoinABLe encoder. The goal is to strengthen the B-Rep representation before supervised joint-axis prediction and later few-shot adaptation.
+
+The implementation is documented in [`docs/masked_pretraining.md`](docs/masked_pretraining.md) and is inspired by masked graph/CAD pretraining such as:
+
+- [GraphMAE](https://arxiv.org/abs/2205.10803)
+- [GC-CAD](https://arxiv.org/abs/2406.08863)
+- [BRepMAE](https://arxiv.org/abs/2602.22701)
+- [Brep2Shape](https://arxiv.org/abs/2602.07429)
+
+### Pretrain the Encoder
+Run masked pretraining with:
+
+```
+python pretrain.py --dataset path/to/dataset --exp_name masked_pretrain
+```
+
+By default this uses a richer `input_features` set than the original supervised script so the encoder can reconstruct both semantic and geometric node attributes.
+
+### Fine-Tune with the Pretrained Encoder
+Initialize the original JoinABLe training with the pretrained encoder checkpoint:
+
+```
+python train.py --dataset path/to/dataset --exp_name finetune_from_pretrain --pretrained_encoder_checkpoint results_pretrain/masked_pretrain/last.ckpt --input_features points,normals,tangents,trimming_mask,entity_types,area,length,face_reversed,edge_reversed,convexity,dihedral_angle,radius
+```
+
+Important: the supervised fine-tuning run should use the same `input_features` configuration as the pretraining checkpoint so that the encoder input dimensions remain compatible.

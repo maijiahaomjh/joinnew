@@ -428,7 +428,7 @@ class JoinABLe(nn.Module):
         self.mpn = GAT(hidden_dim, dropout, mpn, batch_norm=batch_norm)
         self.post = PostJointNet(hidden_dim, dropout=dropout, reduction=reduction, method=post_net, batch_norm=batch_norm)
 
-    def forward(self, g1, g2, jg):
+    def encode(self, g1, g2):
         # Compute the features for the is_face nodes, and set the rest to zero
         x1_face, x2_face = self.pre_face(g1, g2)
         # Compute the features for the NOT is_face nodes, and set the rest to zero
@@ -442,6 +442,10 @@ class JoinABLe(nn.Module):
         # Message passing
         x1 = self.mpn(x1, g1.edge_index)
         x2 = self.mpn(x2, g2.edge_index)
+        return x1, x2
+
+    def forward(self, g1, g2, jg):
+        x1, x2 = self.encode(g1, g2)
         # Pass to post-net
         x = self.post(x1, x2, jg)
         return x
@@ -455,7 +459,7 @@ class JoinABLe(nn.Module):
     def compute_loss(self, args, x, joint_graph):
         joint_graph_unbatched = joint_graph.to_data_list()
         batch_size = len(joint_graph_unbatched)
-        size_of_each_joint_graph = [np.product(list(item.edge_attr.shape)) for item in joint_graph_unbatched]
+        size_of_each_joint_graph = [np.prod(list(item.edge_attr.shape)) for item in joint_graph_unbatched]
         num_nodes_graph1 = [item.num_nodes_graph1 for item in joint_graph_unbatched]
         num_nodes_graph2 = [item.num_nodes_graph2 for item in joint_graph_unbatched]
 

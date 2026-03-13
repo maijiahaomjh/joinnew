@@ -16,13 +16,36 @@ import torch
 import numpy as np
 import trimesh
 import igl
-from pysdf import SDF
 import torch.nn.functional as F
 from torch_geometric.data import Batch
 
 from joint.joint_set import JointSet
 from utils import util
 from joint import joint_axis
+
+try:
+    from pysdf import SDF
+except ImportError:
+    class SDF:
+        """
+        Fallback signed-distance wrapper using trimesh when pysdf is unavailable.
+
+        trimesh.proximity.signed_distance uses the same sign convention needed by
+        JoinABLe's overlap/contact code: positive inside, negative outside.
+        """
+        def __init__(self, vertices, faces):
+            self.mesh = trimesh.Trimesh(vertices=vertices, faces=faces, process=False)
+
+        def __call__(self, samples):
+            return trimesh.proximity.signed_distance(self.mesh, samples)
+
+
+def _points_inside_mesh(mesh, samples, threshold=0.01):
+    """Use libigl fast winding numbers when available, otherwise fall back to trimesh.contains."""
+    if hasattr(igl, "fast_winding_number_for_meshes"):
+        wns = igl.fast_winding_number_for_meshes(mesh.vertices, mesh.faces, samples)
+        return wns > threshold
+    return mesh.contains(samples)
 
 
 class JointPredictionSet(JointSet):
@@ -93,10 +116,7 @@ class JointPredictionSet(JointSet):
                 np.random.uniform(box_min[1], box_max[1], num_samples),
                 np.random.uniform(box_min[2], box_max[2], num_samples)
             ))
-            wns = igl.fast_winding_number_for_meshes(mesh.vertices, mesh.faces, xyz_samples)
-            # Add a small threshold here rather then > 0
-            # due to seeing some outside points included
-            inside_samples = xyz_samples[wns > 0.01]
+            inside_samples = xyz_samples[_points_inside_mesh(mesh, xyz_samples, threshold=0.01)]
             # If we can't generate any volume samples
             # this may be a super thin geometry so break
             if len(inside_samples) == 0:
@@ -205,9 +225,6 @@ class JointPredictionSet(JointSet):
                     }
                 }
                 joint_data["predictions"].append(prediction)
-        # If we don't have any predictions we are out of luck
-        if len(joint_data["predictions"]) == 0:
-            return joint_file.stem, None
         # Properties
         joint_data["body_one_properties"] = g1_graph["properties"]
         joint_data["body_two_properties"] = g2_graph["properties"]
