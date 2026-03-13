@@ -50,8 +50,13 @@ class JointBaseDataset(Dataset):
         self.delete_cache = delete_cache
         # Limit the number of files to load from cache
         self.cache_limit = limit
-        # The cache file
-        self.cache_file = self.root_dir / f"{self.split}.pickle"
+        # The cache file. Keep full-split caches stable and use a limit-specific
+        # cache when running bounded experiments so small smoke tests do not
+        # overwrite full dataset caches.
+        cache_name = f"{self.split}.pickle"
+        if self.limit > 0:
+            cache_name = f"{self.split}.limit_{self.limit}.pickle"
+        self.cache_file = self.root_dir / cache_name
 
         # The number of files in the original dataset split
         self.original_file_count = 0
@@ -112,7 +117,7 @@ class JointBaseDataset(Dataset):
 
     def delete_data_cache(self):
         """Delete the cache pickle file"""
-        cache_file = self.root_dir / f"{self.split}.pickle"
+        cache_file = self.cache_file
         if cache_file.exists():
             cache_file.unlink()
             print(f"Data cache deleted from: {cache_file}")

@@ -133,6 +133,12 @@ def get_parser():
                 face_reversed, edge_reversed, reversed,\
                 convexity, dihedral_angle"
     )
+    parser.add_argument(
+        "--pretrained_encoder_checkpoint",
+        type=str,
+        default=None,
+        help="Optional masked-pretraining or supervised checkpoint to initialize the JoinABLe encoder from."
+    )
     return parser
 
 

@@ -64,7 +64,21 @@ def search_joint_file(search, model, index, g1, g2, joint_graph, joint_file, arg
     )
     holes = jps.joint_data.get("holes", [])
     has_holes = len(holes) > 0
-    best_result = search.search(jps)
+    if len(jps.prediction_data["predictions"]) == 0:
+        transform = np.eye(4)
+        evaluation, overlap, contact = search.env.evaluate(jps, transform, eval_method=search.eval_method)
+        best_result = {
+            "prediction_index": -1,
+            "offset": 0.0,
+            "rotation": 0.0,
+            "flip": False,
+            "transform": transform,
+            "evaluation": evaluation,
+            "overlap": overlap,
+            "contact": contact,
+        }
+    else:
+        best_result = search.search(jps)
 
     # Check the Joint Axis Hits
     search_hit = None
@@ -72,8 +86,12 @@ def search_joint_file(search, model, index, g1, g2, joint_graph, joint_file, arg
     if "axis_hit" in metrics:
         # Get the brep entities from the best search prediction
         # and the top network prediction
-        search_prediction_brep_indices = jps.get_joint_prediction_brep_index(best_result["prediction_index"])
-        no_search_prediction_brep_indices = jps.get_joint_prediction_brep_index(0)
+        if best_result["prediction_index"] >= 0:
+            search_prediction_brep_indices = jps.get_joint_prediction_brep_index(best_result["prediction_index"])
+            no_search_prediction_brep_indices = jps.get_joint_prediction_brep_index(0)
+        else:
+            search_prediction_brep_indices = None
+            no_search_prediction_brep_indices = None
         # Get the ground truth brep entities including equivalents
         joint_brep_indices = jps.get_joint_brep_indices()
         # Check if the predictied indices are in the gt

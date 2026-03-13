@@ -95,7 +95,7 @@ class EdgeMLPMPN(nn.Module):
         x = torch.cat([x_src, x_dst], dim=1)
         x = x.view(x.size(0), x.size(1), 1, 1)
         x = self.net(x)
-        return x.squeeze()
+        return x.view(-1)
 
 
 def prepare_features_for_joint_graph(x1, x2, jg):
@@ -147,12 +147,21 @@ class PostJointNet(nn.Module):
         #         except Exception as ex:
         #             pass
 
-    def forward(self, x1, x2, jg):
+    def forward_from_joint_features(self, joint_features, edge_index, edge_chunk_size=None):
+        if edge_chunk_size is None or edge_chunk_size <= 0 or edge_index.size(1) <= edge_chunk_size:
+            return self.mpn(joint_features, edge_index)
+
+        logits = []
+        for start in range(0, edge_index.size(1), edge_chunk_size):
+            end = min(start + edge_chunk_size, edge_index.size(1))
+            logits.append(self.mpn(joint_features, edge_index[:, start:end]))
+        return torch.cat(logits, dim=0)
+
+    def forward(self, x1, x2, jg, edge_chunk_size=None):
         x1 = self.dropout(x1)
         x2 = self.dropout(x2)
         x = prepare_features_for_joint_graph(x1, x2, jg)
-        logits = self.mpn(x, jg.edge_index)
-        return logits
+        return self.forward_from_joint_features(x, jg.edge_index, edge_chunk_size=edge_chunk_size)
 
 
 def _get_edge_node_indices(g):
@@ -428,7 +437,7 @@ class JoinABLe(nn.Module):
         self.mpn = GAT(hidden_dim, dropout, mpn, batch_norm=batch_norm)
         self.post = PostJointNet(hidden_dim, dropout=dropout, reduction=reduction, method=post_net, batch_norm=batch_norm)
 
-    def forward(self, g1, g2, jg):
+    def encode(self, g1, g2):
         # Compute the features for the is_face nodes, and set the rest to zero
         x1_face, x2_face = self.pre_face(g1, g2)
         # Compute the features for the NOT is_face nodes, and set the rest to zero
@@ -442,6 +451,10 @@ class JoinABLe(nn.Module):
         # Message passing
         x1 = self.mpn(x1, g1.edge_index)
         x2 = self.mpn(x2, g2.edge_index)
+        return x1, x2
+
+    def forward(self, g1, g2, jg):
+        x1, x2 = self.encode(g1, g2)
         # Pass to post-net
         x = self.post(x1, x2, jg)
         return x
@@ -455,7 +468,7 @@ class JoinABLe(nn.Module):
     def compute_loss(self, args, x, joint_graph):
         joint_graph_unbatched = joint_graph.to_data_list()
         batch_size = len(joint_graph_unbatched)
-        size_of_each_joint_graph = [np.product(list(item.edge_attr.shape)) for item in joint_graph_unbatched]
+        size_of_each_joint_graph = [np.prod(list(item.edge_attr.shape)) for item in joint_graph_unbatched]
         num_nodes_graph1 = [item.num_nodes_graph1 for item in joint_graph_unbatched]
         num_nodes_graph2 = [item.num_nodes_graph2 for item in joint_graph_unbatched]
 

@@ -346,7 +346,8 @@ class JointGraphDataset(JointBaseDataset):
         # 'Remove' here is setting the features to None
         # as we can't delete the class properties
         edge_index = g.edge_index
-        for g_key in g.keys:
+        graph_keys = g.keys() if callable(g.keys) else g.keys
+        for g_key in graph_keys:
             if g_key == "edge_index" or g_key == "is_face":
                 continue
             if g_key == "x":
@@ -712,12 +713,23 @@ class JointGraphDataset(JointBaseDataset):
 
     def reshape_graph_features(self, g):
         """Reshape the multi-dimensional graph features from a list to tensors"""
-        g.x = torch.cat(g.x).reshape(
-            (-1, self.grid_size, self.grid_size, self.grid_channels))
-        g.entity_types = torch.cat(g.entity_types).reshape(
-            (-1, len(self.entity_type_map)))
-        g.convexity = torch.cat(g.convexity).reshape(
-            (-1, len(self.convexity_type_map)))
+        def _reshape_feature(value, shape):
+            if isinstance(value, torch.Tensor):
+                return value.reshape(shape)
+            return torch.cat(value).reshape(shape)
+
+        g.x = _reshape_feature(
+            g.x,
+            (-1, self.grid_size, self.grid_size, self.grid_channels)
+        )
+        g.entity_types = _reshape_feature(
+            g.entity_types,
+            (-1, len(self.entity_type_map))
+        )
+        g.convexity = _reshape_feature(
+            g.convexity,
+            (-1, len(self.convexity_type_map))
+        )
         return g
 
     def get_grid_features(self, node, center):

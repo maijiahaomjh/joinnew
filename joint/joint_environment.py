@@ -23,6 +23,14 @@ from utils import plot_util
 from joint.joint_prediction_set import JointPredictionSet
 
 
+def _points_inside_mesh(mesh, samples, threshold=0.01):
+    """Use fast winding numbers when available, otherwise use trimesh.contains."""
+    if hasattr(igl, "fast_winding_number_for_meshes"):
+        wns = igl.fast_winding_number_for_meshes(mesh.vertices, mesh.faces, samples)
+        return wns > threshold
+    return mesh.contains(samples)
+
+
 class JointEnvironment():
 
     @staticmethod
@@ -350,16 +358,16 @@ class JointEnvironment():
         between the ground truth sdf and
         the dynamic samples
         """
-        wns1 = igl.fast_winding_number_for_meshes(mesh1.vertices, mesh1.faces, samples2)
+        inside_mesh1 = _points_inside_mesh(mesh1, samples2, threshold=threshold)
         # Samples that are inside both meshes
-        overlap = samples2[wns1 > threshold]
+        overlap = samples2[inside_mesh1]
         overlap_count = len(overlap)
         # Samples only inside mesh2
-        only_mesh2 = samples2[wns1 <= threshold]
+        only_mesh2 = samples2[np.logical_not(inside_mesh1)]
         only_mesh2_count = len(only_mesh2)
-        wns2 = igl.fast_winding_number_for_meshes(mesh2.vertices, mesh2.faces, samples1)
+        inside_mesh2 = _points_inside_mesh(mesh2, samples1, threshold=threshold)
         # Samples only inside mesh1
-        only_mesh1 = samples1[wns2 <= threshold]
+        only_mesh1 = samples1[np.logical_not(inside_mesh2)]
         only_mesh1_count = len(only_mesh1)
         # Union of the samples in only mesh1/2 and overlapping
         union_count = overlap_count + only_mesh1_count + only_mesh2_count
